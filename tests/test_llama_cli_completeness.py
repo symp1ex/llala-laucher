@@ -14,7 +14,12 @@ from internal.cli_inventory import (
     parse_help_options,
     uncovered_options,
 )
-from internal.llama_server import build_command, default_parameter_state, format_windows_command
+from internal.llama_server import (
+    CommandValidationError,
+    build_command,
+    default_parameter_state,
+    format_windows_command,
+)
 from internal.model_scanner import ModelInfo
 from internal.parameter_specs import PARAMETER_SPECS, SPEC_BY_KEY
 from internal.preset_manager import PresetManager, normalize_preset_parameters
@@ -22,6 +27,7 @@ from internal.preset_manager import PresetManager, normalize_preset_parameters
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "tests" / "fixtures" / "llama-server-b10427-help-options.txt"
+LATEST_SNAPSHOT = SNAPSHOT.with_name("llama-server-b13023-help-options.txt")
 SERVER = ROOT / "llama" / "llama-server.exe"
 
 
@@ -36,8 +42,14 @@ class CliCompletenessTests(unittest.TestCase):
     def test_b10427_snapshot_has_expected_inventory_and_zero_gaps(self) -> None:
         self.assertEqual(len(self.snapshot_options), 247)
         self.assertEqual(len(option_switches(self.snapshot_options)), 404)
-        self.assertEqual(len(PARAMETER_SPECS), 235)
         self.assertEqual(uncovered_options(self.snapshot_options, self.represented), ())
+
+    def test_b13023_snapshot_has_expected_inventory_and_zero_gaps(self) -> None:
+        options = parse_help_options(LATEST_SNAPSHOT.read_text(encoding="utf-8"))
+        self.assertEqual(len(options), 268)
+        self.assertEqual(len(option_switches(options)), 425)
+        self.assertEqual(uncovered_options(options, self.represented), ())
+        self.assertEqual(len(PARAMETER_SPECS), 260)
 
     def test_every_non_spec_group_has_one_explicit_small_reason(self) -> None:
         classified = {"action": 0, "managed": 0, "removed": 0}
@@ -94,6 +106,30 @@ class CliCompletenessTests(unittest.TestCase):
 
 
 class DeclarativeArgvTests(unittest.TestCase):
+    def test_new_option_values_and_aliases_follow_cli_signatures(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            server = root / "llama-server.exe"
+            model = root / "model.gguf"
+            server.touch()
+            model.touch()
+            state, _warnings = normalize_preset_parameters({
+                "lazy_mode": {"enabled": True, "value": "on"},
+                "moe_cache_mib": {"enabled": True, "value": 2048},
+                "moe_cache_cpu_share": {"enabled": True, "value": 0.75},
+                "reasoning_effort": {"enabled": True, "value": "xhigh"},
+                "shard": {"enabled": True, "value": ["a b.gguf", "c.gguf,d.gguf"]},
+            })
+            switches = {"-lzm", "--moe-cache-mib", "--moe-cache-cpu-share", "--reasoning-effort", "--ple"}
+            self.assertEqual(build_command(server, model, state, supported_switches=switches), [
+                str(server), "-m", str(model), "-lzm", "on",
+                "--moe-cache-mib", "2048", "--moe-cache-cpu-share", "0.75",
+                "--ple", "a b.gguf", "--ple", "c.gguf,d.gguf", "--reasoning-effort", "xhigh",
+            ])
+            state["moe_cache_cpu_share"]["value"] = 1.1
+            with self.assertRaisesRegex(CommandValidationError, "maximum"):
+                build_command(server, model, state, supported_switches=switches)
+
     def test_secret_values_are_present_in_argv_but_redacted_from_preview(self) -> None:
         command = ["llama-server.exe", "--api-key", "private-value", "--hf-token", "token-value"]
         preview = format_windows_command(command)

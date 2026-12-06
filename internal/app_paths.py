@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 # Temporary development fallback. Remove this value after copying llama.cpp into
-# <launcher>/llama. The local directory always wins when it contains the server.
+# <launcher>/llama. A local runtime layout also takes precedence.
 DEVELOPMENT_LLAMA_ROOT: Path | None = Path(
     r"F:\\itt\\llala-laucher\\llama"
 )
@@ -26,6 +26,23 @@ class AppPaths:
     web_mcp: Path
     using_development_fallback: bool
 
+    @property
+    def runtime_root(self) -> Path:
+        return self.base_dir / "llama" / "runtime"
+
+    def runtime_names(self) -> list[str]:
+        if not self.runtime_root.is_dir():
+            return []
+        return sorted(
+            (path.name for path in self.runtime_root.iterdir() if path.is_dir()),
+            key=str.casefold,
+        )
+
+    def server_for_runtime(self, name: str) -> Path:
+        if not name:
+            return self.server
+        return self.runtime_root / name / "llama-server.exe"
+
 
 def resolve_app_paths(
     base_dir: Path,
@@ -37,7 +54,7 @@ def resolve_app_paths(
     local_server = local_root / "llama-server.exe"
     using_fallback = False
 
-    if local_server.is_file():
+    if local_server.is_file() or (local_root / "runtime").is_dir():
         llama_root = local_root
     elif development_root is not None and (development_root / "llama-server.exe").is_file():
         llama_root = development_root.resolve()

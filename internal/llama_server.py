@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -27,11 +27,7 @@ class DetectionResult:
     error: str | None = None
     supports_mcp_servers_json: bool = False
     supported_switches: frozenset[str] | None = None
-
-
-def _switch_present(help_text: str, switch: str) -> bool:
-    pattern = rf"(?<![\w-]){re.escape(switch)}(?![\w-])"
-    return re.search(pattern, help_text) is not None
+    supported_choices: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def detect_supported_parameters(
@@ -61,15 +57,33 @@ def detect_supported_parameters(
     help_text = completed.stdout or ""
     if not help_text.strip():
         return DetectionResult("", None, "llama-server --help returned no text")
-    parsed_switches = option_switches(parse_help_options(help_text))
+    options = parse_help_options(help_text)
+    parsed_switches = option_switches(options)
+    if completed.returncode or not parsed_switches:
+        return DetectionResult(help_text, None, "llama-server --help did not return a usable CLI inventory")
     supported = frozenset(
         spec.key for spec in specs if parsed_switches.intersection(spec.all_switches)
     )
+    choices_by_switch: dict[str, set[str]] = {}
+    for option in options:
+        match = re.search(r"allowed values: ([\w, ]+) \(default:", option.description)
+        if match:
+            choices = {choice.strip() for choice in match[1].split(",")}
+            choices_by_switch.update(dict.fromkeys(option.switches, choices))
+    supported_choices = {}
+    for spec in specs:
+        choices = next(
+            (choices_by_switch[switch] for switch in spec.positive_switches if switch in choices_by_switch),
+            None,
+        )
+        if spec.value_type == "choice" and choices:
+            supported_choices[spec.key] = tuple(choice for choice in spec.choices if choice in choices)
     return DetectionResult(
         help_text,
         supported,
-        supports_mcp_servers_json=_switch_present(help_text, "--mcp-servers-json"),
+        supports_mcp_servers_json="--mcp-servers-json" in parsed_switches,
         supported_switches=parsed_switches,
+        supported_choices=supported_choices,
     )
 
 
@@ -189,6 +203,22 @@ def _available_switch(
     return next((switch for switch in candidates if switch in supported_switches), None)
 
 
+def available_parameter_switch(
+    spec: ParameterSpec,
+    value: Any,
+    supported_switches: frozenset[str] | set[str] | None,
+    supported_choices: Mapping[str, tuple[str, ...]] | None,
+) -> str | None:
+    if supported_choices is not None and spec.key in supported_choices:
+        choice = str(value).strip()
+        if choice in spec.choices and choice not in supported_choices[spec.key]:
+            return None
+    switches = spec.positive_switches
+    if spec.value_type == "toggle" and not _toggle_is_positive(spec, value):
+        switches = spec.negative_switches
+    return _available_switch(switches, supported_switches)
+
+
 def build_command(
     server_path: Path,
     model_path: Path,
@@ -197,6 +227,7 @@ def build_command(
     supported_keys: frozenset[str] | set[str] | None = None,
     supported_switches: frozenset[str] | set[str] | None = None,
     *,
+    supported_choices: Mapping[str, tuple[str, ...]] | None = None,
     web_search: WebSearchSettings | None = None,
     web_mcp_path: Path | None = None,
     supports_mcp_servers_json: bool = False,
@@ -214,20 +245,14 @@ def build_command(
             continue
         if supported_keys is not None and spec.key not in supported_keys:
             continue
-        if spec.value_type == "toggle":
-            positive = _toggle_is_positive(spec, state.get("value", spec.default))
-            candidates = spec.positive_switches if positive else spec.negative_switches
-            switch = _available_switch(candidates, supported_switches)
-            if switch is not None:
-                command.append(switch)
-            continue
-        switch = _available_switch(spec.positive_switches, supported_switches)
+        value = state.get("value", spec.default)
+        switch = available_parameter_switch(spec, value, supported_switches, supported_choices)
         if switch is None:
             continue
-        if spec.value_type == "bool":
+        if spec.value_type in {"bool", "toggle"}:
             command.append(switch)
             continue
-        groups = _validated_argv_values(spec, state.get("value", spec.default))
+        groups = _validated_argv_values(spec, value)
         for group in groups:
             command.append(switch)
             command.extend(group)

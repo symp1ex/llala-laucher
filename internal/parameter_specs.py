@@ -1,4 +1,4 @@
-"""Declarative catalogue for llama.cpp b10427 llama-server parameters."""
+"""Declarative catalogue for llama-server parameters across supported builds."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class ParameterSpec:
         return tuple(dict.fromkeys((*self.positive_switches, *self.negative_switches)))
 
 
-KV_TYPES = ("f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+KV_TYPES = ("f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
 ON_OFF_AUTO = ("auto", "on", "off")
 ON_OFF = ("on", "off")
 _UI_CATEGORY_MERGES = {"Security / Tools": "Server / API", "Logging": "Advanced"}
@@ -71,7 +71,7 @@ def G(key: str, cli: str, negative: str, label: str, category: str, default: str
     return P(key, cli, label, category, "toggle", default, choices=ON_OFF, negative=negative, **kwargs)
 
 
-# Every b10427 configuration declaration has one entry below. The only
+# Each configuration declaration has one entry below. The only
 # exceptions are documented in internal.cli_inventory.
 _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     # General
@@ -119,11 +119,12 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     G("no_kv_offload", "--no-kv-offload", "--kv-offload", "Disable KV offload", "Context / KV cache", aliases=("-nkvo",), negative_aliases=("-kvo",)),
     C("cache_type_k", "-ctk", "K cache type", "Context / KV cache", "f16", KV_TYPES, support="--cache-type-k", aliases=("--cache-type-k",)),
     C("cache_type_v", "-ctv", "V cache type", "Context / KV cache", "f16", KV_TYPES, support="--cache-type-v", aliases=("--cache-type-v",)),
-    F("defrag_thold", "--defrag-thold", "KV defrag threshold", "Context / KV cache", -1.0, aliases=("-dt",)),
+    F("defrag_thold", "--defrag-thold", "KV defrag threshold", "Context / KV cache", -1.0, aliases=("-dt",), tooltip="Obsolete in newer runtimes. Kept for builds that accept it."),
     I("ctx_checkpoints", "--ctx-checkpoints", "Context checkpoints", "Context / KV cache", 0, aliases=("-ctxcp", "--swa-checkpoints"), minimum=0),
     I("checkpoint_min_step", "--checkpoint-min-step", "Checkpoint minimum step", "Context / KV cache", 8192, aliases=("-cms",), minimum=0),
     I("cache_ram", "--cache-ram", "RAM cache limit MiB", "Context / KV cache", 8192, aliases=("-cram",), minimum=-1),
     G("kv_unified", "--kv-unified", "--no-kv-unified", "Unified KV cache", "Context / KV cache", aliases=("-kvu",), negative_aliases=("-no-kvu",)),
+    I("kv_unified_per_slot", "--kv-unified-per-slot", "Unified KV context per slot", "Context / KV cache", 0, minimum=0),
     G("cache_idle_slots", "--cache-idle-slots", "--no-cache-idle-slots", "Cache idle slots", "Context / KV cache"),
     G("context_shift", "--context-shift", "--no-context-shift", "Context shifting", "Context / KV cache"),
     C("pooling", "--pooling", "Embedding pooling", "Context / KV cache", "none", ("none", "mean", "cls", "last", "rank")),
@@ -131,10 +132,11 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     # Memory, devices, and loading
     B("no_host", "--no-host", "Bypass host buffer", "Memory / GPU"),
     P("rpc", "--rpc", "RPC servers", "Memory / GPU"),
-    B("mlock", "--mlock", "Lock model in RAM", "Memory / GPU"),
-    G("no_mmap", "--no-mmap", "--mmap", "Disable mmap", "Memory / GPU"),
-    G("direct_io", "--direct-io", "--no-direct-io", "Direct I/O", "Memory / GPU", aliases=("-dio",), negative_aliases=("-ndio",)),
+    B("mlock", "--mlock", "Lock model in RAM", "Memory / GPU", tooltip="On newer runtimes, use Load mode (mlock or mmap+mlock)."),
+    G("no_mmap", "--no-mmap", "--mmap", "Disable mmap", "Memory / GPU", tooltip="On newer runtimes, use Load mode (none or mmap)."),
+    G("direct_io", "--direct-io", "--no-direct-io", "Direct I/O", "Memory / GPU", aliases=("-dio",), negative_aliases=("-ndio",), tooltip="On newer runtimes, use Load mode (dio for Direct I/O)."),
     C("load_mode", "--load-mode", "Load mode", "Memory / GPU", "mmap", ("auto", "none", "mmap", "mlock", "mmap+mlock", "dio"), aliases=("-lm",)),
+    C("lazy_mode", "--lazy-mode", "Lazy tensor loading", "Memory / GPU", "auto", ON_OFF_AUTO, aliases=("-lzm",), tooltip="Read supported tensors on demand. On requires mmap. Auto applies to tensors larger than 4 GiB."),
     C("numa", "--numa", "NUMA mode", "Memory / GPU", "distribute", ("distribute", "isolate", "numactl")),
     P("device", "--device", "Devices", "Memory / GPU", aliases=("-dev",)),
     P("override_tensor", "--override-tensor", "Tensor placement override", "Memory / GPU", aliases=("-ot",)),
@@ -147,10 +149,14 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     I("fit_ctx", "--fit-ctx", "Minimum fit context", "Memory / GPU", 4096, aliases=("-fitc",), minimum=0),
     B("check_tensors", "--check-tensors", "Check tensors", "Memory / GPU"),
     P("override_kv", "--override-kv", "Model metadata overrides", "Memory / GPU"),
+    I("n_cpu_ffn", "--n-cpu-ffn", "CPU dense FFN layers", "Memory / GPU", 0, aliases=("-ncffn",), minimum=0),
     B("cpu_moe", "--cpu-moe", "Keep all experts on CPU", "MoE", aliases=("-cmoe",)),
     I("n_cpu_moe", "--n-cpu-moe", "CPU expert layers", "MoE", 0, aliases=("-ncmoe",), minimum=0),
+    I("moe_cache_mib", "--moe-cache-mib", "GPU expert cache (MiB)", "MoE", 0, minimum=0),
+    F("moe_cache_cpu_share", "--moe-cache-cpu-share", "CPU share of expert cache misses", "MoE", 0.0, minimum=0.0, maximum=1.0),
 
     # Models and adapters (-m/--model is launcher-managed)
+    P("shard", "--shard", "Extra GGUF shards", "Models / Adapters", "string_list", [], aliases=("--ple",), repeatable=True, tooltip="JSON array of path strings. Each item becomes a separate --shard argument and can contain a CSV list of paths."),
     P("model_url", "--model-url", "Model download URL", "Models / Adapters", aliases=("-mu",)),
     P("docker_repo", "--docker-repo", "Docker model repository", "Models / Adapters", aliases=("-dr",)),
     P("hf_repo", "--hf-repo", "Hugging Face repository", "Models / Adapters", aliases=("-hf", "-hfr")),
@@ -217,6 +223,8 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     I("spec_draft_n_cpu_moe", "--n-cpu-moe-draft", "Draft CPU expert layers", "Speculative", 0, aliases=("--spec-draft-n-cpu-moe", "--spec-draft-ncmoe", "-ncmoed"), minimum=0),
     I("spec_draft_n_max", "--spec-draft-n-max", "Maximum draft tokens", "Speculative", 3, minimum=0),
     I("spec_draft_n_min", "--spec-draft-n-min", "Minimum draft tokens", "Speculative", 0, minimum=0),
+    I("spec_draft_n_ubatch", "--spec-draft-n-ubatch", "Draft physical batch size", "Speculative", 0, minimum=0),
+    C("spec_draft_sampling", "--spec-draft-sampling", "Draft sampling", "Speculative", "greedy", ("greedy", "probabilistic")),
     F("spec_draft_p_split", "--spec-draft-p-split", "Draft split probability", "Speculative", 0.1, aliases=("--draft-p-split",), minimum=0.0, maximum=1.0),
     F("spec_draft_p_min", "--spec-draft-p-min", "Draft minimum probability", "Speculative", 0.0, aliases=("--draft-p-min",), minimum=0.0, maximum=1.0),
     G("spec_draft_backend_sampling", "--spec-draft-backend-sampling", "--no-spec-draft-backend-sampling", "Draft backend sampling", "Speculative"),
@@ -224,6 +232,8 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     P("spec_draft_gpu_layers", "--gpu-layers-draft", "Draft GPU layers", "Speculative", "int_or_choice", "auto", aliases=("--spec-draft-ngl", "-ngld", "--n-gpu-layers-draft"), choices=("auto", "all"), minimum=0),
     P("spec_draft_model", "--model-draft", "Draft model", "Speculative", aliases=("--spec-draft-model", "-md")),
     P("spec_type", "--spec-type", "Speculative methods", "Speculative", default="none"),
+    F("spec_synth_len", "--spec-synth-len", "Synthetic acceptance length", "Speculative", 1.0, minimum=1.0, tooltip="Target mean acceptance length for benchmarking, including the target token."),
+    P("spec_synth_rates", "--spec-synth-rates", "Synthetic acceptance rates", "Speculative", tooltip="Comma-separated per-position acceptance probabilities for benchmarking."),
     I("spec_ngram_mod_n_min", "--spec-ngram-mod-n-min", "N-gram mod minimum", "Speculative", 48, minimum=1),
     I("spec_ngram_mod_n_max", "--spec-ngram-mod-n-max", "N-gram mod maximum", "Speculative", 64, minimum=1),
     I("spec_ngram_mod_n_match", "--spec-ngram-mod-n-match", "N-gram mod match", "Speculative", 24, minimum=1),
@@ -245,11 +255,17 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     # Multimodal
     P("mmproj", "--mmproj", "Multimodal projector", "Multimodal", aliases=("-mm",)),
     P("mmproj_url", "--mmproj-url", "Projector download URL", "Multimodal", aliases=("-mmu",)),
+    P("mmproj_device", "--mmproj-device", "Projector device", "Multimodal", aliases=("-mmdev",), tooltip="Device name, or none to disable projector offloading."),
     G("mmproj_auto", "--mmproj-auto", "--no-mmproj-auto", "Automatic projector", "Multimodal", negative_aliases=("--no-mmproj",)),
     G("mmproj_offload", "--mmproj-offload", "--no-mmproj-offload", "Projector GPU offload", "Multimodal"),
     I("image_min_tokens", "--image-min-tokens", "Minimum image tokens", "Multimodal", 0, minimum=0),
     I("image_max_tokens", "--image-max-tokens", "Maximum image tokens", "Multimodal", 0, minimum=0),
     I("mtmd_batch_max_tokens", "--mtmd-batch-max-tokens", "Multimodal batch tokens", "Multimodal", 0, minimum=0),
+    F("video_fps", "--video-fps", "Video frame rate", "Multimodal", 4.0),
+    I("video_timestamp_interval", "--video-timestamp-interval", "Video timestamp interval (ms)", "Multimodal", 5000),
+    P("video_ffmpeg_dir", "--video-ffmpeg-dir", "FFmpeg directory", "Multimodal"),
+    P("tts_lang", "--tts-lang", "Speech language (ISO 639-1)", "Multimodal"),
+    P("tts_voice", "--tts-voice", "Speech voice", "Multimodal"),
 
     # HTTP server, endpoints, and routing
     I("parallel", "-np", "Parallel slots", "Server / API", 1, support="--parallel", aliases=("--parallel",), enabled=True, minimum=1, maximum=1024),
@@ -280,19 +296,26 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     G("slots", "--slots", "--no-slots", "Slots endpoint", "Server / API"),
     P("slot_save_path", "--slot-save-path", "Slot cache path", "Server / API"),
     P("media_path", "--media-path", "Local media path", "Server / API"),
+    B("media_allow_private_urls", "--media-allow-private-urls", "Allow private media URLs", "Server / API"),
     P("models_dir", "--models-dir", "Router models directory", "Server / API"),
     P("models_preset", "--models-preset", "Router presets INI", "Server / API"),
     I("models_max", "--models-max", "Maximum loaded router models", "Server / API", 4, minimum=0),
+    I("models_memory_margin", "--models-memory-margin", "Router device memory margin (MiB)", "Server / API", 0, minimum=0),
     G("models_autoload", "--models-autoload", "--no-models-autoload", "Router model autoload", "Server / API"),
     F("slot_prompt_similarity", "--slot-prompt-similarity", "Slot prompt similarity", "Server / API", 0.1, aliases=("-sps",), minimum=0.0, maximum=1.0),
     I("sleep_idle_seconds", "--sleep-idle-seconds", "Sleep after idle seconds", "Server / API", -1, minimum=-1),
 
     # Security, tools, and MCP (--mcp-servers-json is Web Search managed)
     G("ui_mcp_proxy", "--ui-mcp-proxy", "--no-ui-mcp-proxy", "Web UI MCP proxy", "Security / Tools", aliases=("--webui-mcp-proxy",), negative_aliases=("--no-webui-mcp-proxy",)),
+    B("ui_mcp_proxy_allow_private_urls", "--ui-mcp-proxy-allow-private-urls", "Allow private MCP proxy URLs", "Security / Tools", tooltip="Allows clients of the Web UI MCP proxy to reach private or local addresses."),
+    B("allow_unauthenticated_tools", "--allow-unauthenticated-tools", "Allow unauthenticated tools", "Security / Tools", tooltip="Allow server tools, MCP servers or the MCP proxy without an API key on non-loopback addresses."),
     P("tools", "--tools", "Built-in tools", "Security / Tools"),
     P("tools_runtime", "--tools-runtime", "Tool runtime", "Security / Tools"),
     P("mcp_servers_config", "--mcp-servers-config", "MCP servers config file", "Security / Tools"),
     G("agent", "--agent", "--no-agent", "Agent mode", "Security / Tools", aliases=("-ag",), negative_aliases=("-no-ag",)),
+    B("ui_agent", "--ui-agent", "Browser agent mode", "Security / Tools"),
+    B("connect", "--connect", "Peer-to-peer tunnel", "Server / API"),
+    P("connect_code", "--connect-code", "Peer-to-peer tunnel code", "Server / API", "secret", tooltip="40-character code for --connect."),
     P("api_key", "--api-key", "API key", "Security / Tools", "secret", ""),
     P("api_key_file", "--api-key-file", "API key file", "Security / Tools"),
     P("ssl_key_file", "--ssl-key-file", "TLS private key file", "Security / Tools"),
@@ -303,6 +326,7 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     G("jinja", "--jinja", "--no-jinja", "Jinja templates", "Templates / Reasoning"),
     C("reasoning_format", "--reasoning-format", "Reasoning format", "Templates / Reasoning", "auto", ("auto", "none", "deepseek", "deepseek-legacy")),
     C("reasoning", "--reasoning", "Reasoning mode", "Templates / Reasoning", "auto", ON_OFF_AUTO, aliases=("-rea",)),
+    P("reasoning_effort", "--reasoning-effort", "Reasoning effort", "Templates / Reasoning", "text_or_choice", "default", choices=("default", "minimal", "low", "medium", "high", "xhigh", "max"), tooltip="Level supplied to the chat template. Custom values depend on the template."),
     I("reasoning_budget", "--reasoning-budget", "Reasoning token budget", "Templates / Reasoning", -1, minimum=-1),
     P("reasoning_budget_message", "--reasoning-budget-message", "Reasoning budget message", "Templates / Reasoning"),
     G("reasoning_preserve", "--reasoning-preserve", "--no-reasoning-preserve", "Preserve reasoning history", "Templates / Reasoning"),
@@ -320,6 +344,7 @@ _ALL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     I("log_verbosity", "--log-verbosity", "Log verbosity", "Logging", 3, aliases=("-lv", "--verbosity"), minimum=0, maximum=5),
     G("log_prefix", "--log-prefix", "--no-log-prefix", "Log prefixes", "Logging"),
     G("log_timestamps", "--log-timestamps", "--no-log-timestamps", "Log timestamps", "Logging"),
+    G("log_jsonl", "--log-jsonl", "--no-log-jsonl", "JSONL logging", "Logging", default="off"),
     P("log_prompts_dir", "--log-prompts-dir", "Prompt log directory", "Logging"),
 
     # Upstream convenience configuration flags

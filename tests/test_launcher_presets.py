@@ -76,6 +76,7 @@ class LauncherSettingsTests(unittest.TestCase):
             app.root = Mock()
             app.root.geometry.return_value = "834x940+1+2"
             app.preset_var = Variable("fast")
+            app.runtime_var = Variable("cpu")
             app.use_preset_var = Variable(True)
             app.web_search_settings = WebSearchSettings()
             app._selected_model = Mock(return_value=None)
@@ -92,6 +93,7 @@ class LauncherSettingsTests(unittest.TestCase):
                     "window_geometry",
                     "last_model",
                     "last_preset",
+                    "runtime",
                     "use_selected_preset",
                     "web_search",
                 },

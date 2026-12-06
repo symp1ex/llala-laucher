@@ -299,6 +299,7 @@ class CommandTests(unittest.TestCase):
             help_text = "--temp --top-p --top-k --repeat-penalty"
             with patch("internal.llama_server.subprocess.run") as run:
                 run.return_value.stdout = help_text
+                run.return_value.returncode = 0
                 result = detect_supported_parameters(server)
 
             self.assertIsNone(result.error)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import queue
 import re
 import threading
@@ -18,7 +18,7 @@ import webbrowser
 from .app_paths import AppPaths
 from .llama_server import (
     CommandValidationError,
-    DetectionResult,
+    available_parameter_switch,
     build_command,
     build_server_url,
     default_parameter_state,
@@ -50,6 +50,7 @@ from .web_search_settings import (
 
 
 LOGGER = logging.getLogger(__name__)
+LEGACY_RUNTIME = r"Legacy (llama\llama-server.exe)"
 
 
 class LauncherApp:
@@ -86,7 +87,11 @@ class LauncherApp:
         self.parameter_controls: dict[str, ParameterControl] = {}
         self.supported_keys: frozenset[str] | None = None
         self.supported_switches: frozenset[str] | None = None
+        self.supported_choices: Mapping[str, tuple[str, ...]] = {}
         self.supports_mcp_servers_json = False
+        self.detection_request = 0
+        self.detecting_cli = False
+        self.cli_server: Path | None = None
         self.preview_after_id: str | None = None
         self.closing = False
         self.quit_finished = False
@@ -118,6 +123,7 @@ class LauncherApp:
         self.server_status_var = tk.StringVar()
         self.model_var = tk.StringVar()
         self.preset_var = tk.StringVar()
+        self.runtime_var = tk.StringVar(value=self.settings.get("runtime", ""))
         self.use_preset_var = tk.BooleanVar(
             value=bool(self.settings.get("use_selected_preset", False))
         )
@@ -129,7 +135,7 @@ class LauncherApp:
         self.update_text_var = tk.StringVar(value=f"v{self.version}")
 
         self._build_ui()
-        self._update_server_status()
+        self._refresh_runtimes()
         self._reset_parameters(safe_profile=True)
         self._refresh_models(initial=True)
         self._start_capability_detection()
@@ -145,9 +151,9 @@ class LauncherApp:
 
         server_row = ttk.Frame(outer)
         server_row.pack(fill="x", pady=(0, 7))
-        ttk.Label(server_row, textvariable=self.server_status_var).pack(side="left", fill="x", expand=True)
         self.detect_button = ttk.Button(server_row, text="Recheck CLI", command=self._start_capability_detection)
         self.detect_button.pack(side="right")
+        ttk.Label(server_row, textvariable=self.server_status_var).pack(side="left", fill="x", expand=True)
 
         selection = ttk.LabelFrame(outer, text="Model and preset", padding=8)
         selection.pack(fill="x", pady=(0, 8))
@@ -179,6 +185,14 @@ class LauncherApp:
             padx=(8, 0),
             pady=(7, 0),
         )
+
+        ttk.Label(selection, text="Runtime:").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(7, 0))
+        self.runtime_combo = ttk.Combobox(
+            selection, textvariable=self.runtime_var, state="readonly",
+            postcommand=self._refresh_runtimes,
+        )
+        self.runtime_combo.grid(row=2, column=1, sticky="ew", pady=(7, 0))
+        self.runtime_combo.bind("<<ComboboxSelected>>", self._on_runtime_selected)
 
         notebook = ttk.Notebook(outer)
         notebook.pack(fill="both", expand=True, pady=(0, 8))
@@ -386,6 +400,14 @@ class LauncherApp:
             if not isinstance(data, dict):
                 return {}
             data.setdefault("use_selected_preset", False)
+            name = data.get("runtime")
+            if (
+                not isinstance(name, str)
+                or PureWindowsPath(name).name != name
+                or name in {".", ".."}
+                or ":" in name
+            ):
+                data["runtime"] = ""
             return data
         except (OSError, json.JSONDecodeError):
             return {}
@@ -396,6 +418,7 @@ class LauncherApp:
             "window_geometry": self.root.geometry(),
             "last_model": model.relative_path.as_posix() if model else "",
             "last_preset": self.preset_var.get(),
+            "runtime": self._runtime_name(),
             "use_selected_preset": bool(self.use_preset_var.get()),
             "web_search": getattr(
                 self,
@@ -410,12 +433,43 @@ class LauncherApp:
         except OSError as exc:
             self._append_log(f"Could not save launcher settings: {exc}")
 
-    def _update_server_status(self) -> None:
-        if self.paths.server.is_file():
-            fallback = " (temporary development fallback)" if self.paths.using_development_fallback else ""
-            self.server_status_var.set(f"llama-server.exe: found{fallback} — {self.paths.server}")
-        else:
-            self.server_status_var.set(f"llama-server.exe: NOT FOUND — expected {self.paths.server}")
+    def _runtime_name(self) -> str:
+        selected = self.runtime_var.get()
+        return "" if selected == LEGACY_RUNTIME else selected
+
+    def _refresh_runtimes(self) -> None:
+        try:
+            names = self.paths.runtime_names()
+        except OSError as exc:
+            self._append_log(f"Could not scan runtimes: {exc}")
+            names = []
+        selected = self.runtime_var.get()
+        if not selected:
+            if names:
+                selected = next((name for name in names if name.casefold() == "default"), names[0])
+            else:
+                selected = "Default" if self.paths.runtime_root.is_dir() else LEGACY_RUNTIME
+            self.runtime_var.set(selected)
+        if selected != LEGACY_RUNTIME and selected not in names:
+            names.append(selected)
+        self.runtime_combo.configure(values=names or [LEGACY_RUNTIME])
+
+    def _on_runtime_selected(self, _event: tk.Event[Any] | None = None) -> None:
+        self._save_settings()
+        self._start_capability_detection()
+
+    def _resolve_runtime_server(self) -> tuple[Path | None, str]:
+        name = self._runtime_name()
+        expected = self.paths.server_for_runtime(name)
+        if expected.is_file():
+            return expected, ""
+        error = f"llama-server.exe not found: {expected}"
+        if not name:
+            return None, error
+        legacy = self.paths.runtime_root.parent / "llama-server.exe"
+        if legacy.is_file():
+            return legacy, f"{error}. Using legacy Runtime."
+        return None, f"{error}. Legacy executable also not found: {legacy}"
 
     def _refresh_models(self, initial: bool = False) -> None:
         current = self._selected_model()
@@ -728,25 +782,43 @@ class LauncherApp:
             self.web_search_window = None
 
     def _start_capability_detection(self) -> None:
-        if not self.paths.server.is_file():
-            self.supported_keys = None
-            self.supported_switches = None
-            self.supports_mcp_servers_json = False
-            self._apply_supported_state()
-            self._update_buttons()
+        server, error = self._resolve_runtime_server()
+        self.cli_server = server
+        self.detection_request += 1
+        request = self.detection_request
+        self.detecting_cli = server is not None
+        self.supported_keys = None
+        self.supported_switches = None
+        self.supported_choices = {}
+        self.supports_mcp_servers_json = False
+        if error:
+            self.server_status_var.set(error)
+            self._append_log(error)
+        else:
+            fallback = (
+                " (temporary development fallback)"
+                if not self._runtime_name() and self.paths.using_development_fallback else ""
+            )
+            self.server_status_var.set(f"llama-server.exe: found{fallback} — {server}")
+        self._apply_supported_state()
+        self._update_buttons()
+        self.detect_button.configure(state="disabled" if self.detecting_cli else "normal")
+        if server is None:
             return
-        self.detect_button.configure(state="disabled")
-        self._append_log("Reading llama-server --help...")
+        self._append_log(f"Reading --help from {server}...")
 
         def worker() -> None:
-            result = detect_supported_parameters(self.paths.server)
-            self.background_events.put(("detection", result))
+            result = detect_supported_parameters(server)
+            self.background_events.put(("detection", (request, result)))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _apply_supported_state(self) -> None:
         for key, control in self.parameter_controls.items():
-            control.set_supported(self.supported_keys is None or key in self.supported_keys)
+            control.set_supported(
+                self.supported_keys is None or key in self.supported_keys,
+                self.supported_choices.get(key),
+            )
         self._schedule_preview()
 
     def _schedule_preview(self) -> None:
@@ -760,28 +832,49 @@ class LauncherApp:
         self.preview_after_id = None
         model = self._selected_model()
         try:
+            server, runtime_error = self._server_for_command()
             if model is None:
                 preview = f"Select a GGUF model. Models directory: {self.paths.models}"
             else:
                 state, warnings = self._state_for_command()
-                command = build_command(
-                    self.paths.server,
-                    model.path,
-                    state,
-                    supported_keys=self.supported_keys,
-                    supported_switches=getattr(self, "supported_switches", None),
-                    web_search=self.web_search_settings,
-                    web_mcp_path=self.paths.web_mcp,
-                    supports_mcp_servers_json=self.supports_mcp_servers_json,
-                )
+                command = self._build_server_command(server, model, state)
                 preview = format_windows_command(command)
                 omitted = self._unsupported_enabled_keys(state)
                 notes = warnings + ([f"Unsupported selected parameters omitted: {', '.join(omitted)}"] if omitted else [])
+                if self._runtime_name():
+                    notes.insert(0, f"Working directory: {server.parent}")
+                if runtime_error:
+                    notes.insert(0, runtime_error)
                 if notes:
                     preview += "\n\n# " + "\n# ".join(notes)
         except (CommandValidationError, PresetError) as exc:
             preview = f"Cannot build command: {exc}"
         self._replace_text(self.preview_text, preview)
+
+    def _server_for_command(self) -> tuple[Path, str]:
+        server, error = self._resolve_runtime_server()
+        if server != self.cli_server:
+            self._start_capability_detection()
+        if server is None:
+            raise CommandValidationError(error)
+        if self.detecting_cli:
+            raise CommandValidationError(f"Reading --help from {server}...")
+        return server, error
+
+    def _build_server_command(
+        self, server: Path, model: ModelInfo, state: Mapping[str, Mapping[str, Any]],
+    ) -> list[str]:
+        return build_command(
+            server,
+            model.path,
+            state,
+            supported_keys=self.supported_keys,
+            supported_switches=self.supported_switches,
+            supported_choices=self.supported_choices,
+            web_search=self.web_search_settings,
+            web_mcp_path=self.paths.web_mcp,
+            supports_mcp_servers_json=self.supports_mcp_servers_json,
+        )
 
     def _unsupported_enabled_keys(self, state: Mapping[str, Mapping[str, Any]]) -> list[str]:
         if self.supported_keys is None:
@@ -789,29 +882,26 @@ class LauncherApp:
         return [
             key
             for key, item in state.items()
-            if bool(item.get("enabled", False)) and key not in self.supported_keys
+            if key in SPEC_BY_KEY and item.get("enabled", False) and (
+                key not in self.supported_keys
+                or available_parameter_switch(
+                    SPEC_BY_KEY[key], item.get("value", SPEC_BY_KEY[key].default),
+                    self.supported_switches, self.supported_choices,
+                ) is None
+            )
         ]
 
     def _start_server(self) -> None:
         if self.server_process.is_running():
             messagebox.showwarning("llama-server", "llama-server is already running.")
             return
-        model = self._selected_model()
-        if model is None:
-            messagebox.showerror("Cannot start", "Select a GGUF model first.")
-            return
         try:
+            server, _ = self._server_for_command()
+            model = self._selected_model()
+            if model is None:
+                raise CommandValidationError("Select a GGUF model first.")
             state, warnings = self._state_for_command()
-            command = build_command(
-                self.paths.server,
-                model.path,
-                state,
-                supported_keys=self.supported_keys,
-                supported_switches=getattr(self, "supported_switches", None),
-                web_search=self.web_search_settings,
-                web_mcp_path=self.paths.web_mcp,
-                supports_mcp_servers_json=self.supports_mcp_servers_json,
-            )
+            command = self._build_server_command(server, model, state)
             server_url = build_server_url(state, self.supported_keys)
             if self.web_search_settings.enabled:
                 validate_web_mcp_executable(self.paths.web_mcp)
@@ -833,7 +923,8 @@ class LauncherApp:
 
         self._append_log("Starting command:\n" + format_windows_command(command))
         try:
-            pid = self.server_process.start(command, self.paths.llama_root)
+            # ggml also scans cwd for backend DLLs. Keep it in the selected build.
+            pid = self.server_process.start(command, server.parent)
         except (OSError, RuntimeError) as exc:
             self._append_log(traceback.format_exc())
             messagebox.showerror("Could not start llama-server", str(exc))
@@ -871,7 +962,10 @@ class LauncherApp:
 
     def _update_buttons(self) -> None:
         running = self.server_process.is_running()
-        can_start = self.paths.server.is_file() and self._selected_model() is not None and not running
+        can_start = (
+            self.cli_server is not None and self._selected_model() is not None
+            and not running and not self.detecting_cli
+        )
         self.start_button.configure(state="normal" if can_start else "disabled")
         self.stop_button.configure(state="normal" if running and not self.stopping else "disabled")
         self.open_web_button.configure(
@@ -960,12 +1054,19 @@ class LauncherApp:
         self.root.after(self.UPDATE_SHUTDOWN_DELAY_MS, self._request_quit)
 
     def _handle_detection(self, value: object) -> None:
-        result = value if isinstance(value, DetectionResult) else DetectionResult("", None, "Invalid result")
+        if not isinstance(value, tuple):
+            return
+        request, result = value
+        if request != self.detection_request:
+            return
+        self.detecting_cli = False
         self.detect_button.configure(state="normal")
         self.supported_keys = result.supported_keys
         self.supported_switches = result.supported_switches
+        self.supported_choices = result.supported_choices
         self.supports_mcp_servers_json = result.supports_mcp_servers_json
         self._apply_supported_state()
+        self._update_buttons()
         if result.error:
             self._append_log(
                 f"Could not inspect llama-server --help: {result.error}. Built-in parameter list remains available."

@@ -131,7 +131,7 @@ class ParameterControl:
         spec = self.spec
         if spec.value_type in {"choice", "toggle"}:
             return ttk.Combobox(parent, textvariable=self.value_var, values=spec.choices, state="readonly")
-        if spec.value_type == "int_or_choice":
+        if spec.value_type in {"int_or_choice", "text_or_choice"}:
             return ttk.Combobox(parent, textvariable=self.value_var, values=spec.choices)
         if spec.value_type in {"int", "float"}:
             increment = 1 if spec.value_type == "int" else 0.1
@@ -164,8 +164,10 @@ class ParameterControl:
         else:
             self.value_widget.configure(state="normal" if enabled else "disabled")
 
-    def set_supported(self, supported: bool) -> None:
+    def set_supported(self, supported: bool, choices: tuple[str, ...] | None = None) -> None:
         self.supported = supported
+        if self.spec.value_type == "choice" and isinstance(self.value_widget, ttk.Combobox):
+            self.value_widget.configure(values=self.spec.choices if choices is None else choices)
         self.label_var.set(self._label_text())
         self._update_widget_state()
 
